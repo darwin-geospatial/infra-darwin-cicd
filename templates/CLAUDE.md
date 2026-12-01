@@ -1,6 +1,6 @@
 # Project Rules
 <!--
-  TEMPLATE from darwin-cicd (github.com/gabrielireland/darwin-cicd)
+  TEMPLATE from infra-darwin-cicd (github.com/darwin-geospatial/infra-darwin-cicd)
 
   HOW TO USE:
     1. Copy this file to your project root: cp cicd/templates/CLAUDE.md ./CLAUDE.md
@@ -9,11 +9,11 @@
     4. Claude Code reads CLAUDE.md from the project root automatically
 
   UPDATING:
-    When darwin-cicd updates this template, diff against your copy and merge new rules.
+    When infra-darwin-cicd updates this template, diff against your copy and merge new rules.
 -->
 
 <!-- ============================================================ -->
-<!-- UNIVERSAL RULES — Do not modify (from darwin-cicd template)   -->
+<!-- UNIVERSAL RULES: Do not modify (from infra-darwin-cicd template)   -->
 <!-- ============================================================ -->
 
 ## 1. CORE PRINCIPLES
@@ -203,7 +203,7 @@ When changing a shared value, update `defaults.yaml` FIRST, then update all YAML
 
 ### 2.12 `cicd/` Submodule (CRITICAL)
 
-Reusable CI/CD scripts live in **`darwin-cicd`**, consumed as a git submodule at `cicd/`.
+Reusable CI/CD scripts live in **`infra-darwin-cicd`**, consumed as a git submodule at `cicd/`.
 
 | Rule | Details |
 |------|---------|

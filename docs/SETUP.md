@@ -1,10 +1,10 @@
-# Adding darwin-cicd to Your Project
+# Adding infra-darwin-cicd to Your Project
 
 ## 1. Add the submodule
 
 ```bash
-git submodule add https://github.com/gabrielireland/darwin-cicd.git cicd
-git commit -m "Add darwin-cicd submodule"
+git submodule add https://github.com/darwin-geospatial/infra-darwin-cicd.git cicd
+git commit -m "Add infra-darwin-cicd submodule"
 ```
 
 This creates:
@@ -102,7 +102,7 @@ git clone --recurse-submodules https://github.com/your-org/your-project.git
 
 ## 7. Updating the submodule
 
-When `darwin-cicd` has new updates:
+When `infra-darwin-cicd` has new updates:
 
 ```bash
 cd cicd
