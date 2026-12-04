@@ -104,23 +104,16 @@ fi
 # don't pay for VM startup on an obvious mismatch.
 # Bypass ONLY by consciously setting _ALLOW_CROSS_REGION_EGRESS=true.
 source "${CICD_ROOT}/utils/region_guard.sh"
+source "${CICD_ROOT}/utils/vm_name_check.sh"
 export ALLOW_CROSS_REGION_EGRESS="${_ALLOW_CROSS_REGION_EGRESS:-false}"
-# The VM's REAL region is the zone it is created in (ZONES[0], from
-# TRAINING_ZONES) — NOT _REGION. _REGION sets the Artifact Registry image
-# region, which can legitimately differ from the VM zone (e.g. the L4-GPU
-# pipelines run the VM in europe-west4 while pulling images from a
-# europe-west1 AR repo). Deriving the guard region from _REGION gave wrong
-# verdicts whenever _REGION != the VM zone:
-#   - false NEGATIVE: west4 VM + west1 bucket PASSED (because _REGION==west1)
-#       — the exact cross-region egress this guard exists to stop slipped past.
-#   - false POSITIVE: west4 VM + west4 bucket BLOCKED (because _REGION==west1)
-#       — a correctly co-located, zero-egress run was refused.
-# Always check the zone the VM actually runs in; fall back to _REGION/CB_REGION
-# only if the zone is somehow unavailable.
-GUARD_REGION="$(region_guard_region_from_zone "$(echo "${ZONES[0]}" | xargs)")"
-if [[ -z "$GUARD_REGION" ]]; then
-  GUARD_REGION="${_REGION:-${CB_REGION:-}}"
-fi
+# Enforce co-location against the region the VM is ACTUALLY created in (its
+# zone), NOT _REGION. _REGION only sets the Artifact Registry image region and
+# may legitimately differ (e.g. an L4-GPU VM in europe-west4 pulling images from
+# a europe-west1 AR repo). Keying the check on _REGION misjudged egress whenever
+# the two diverged: a west4 VM + west1 bucket PASSED (false negative — real
+# egress missed) and a co-located west4 VM + west4 bucket was BLOCKED (false
+# positive). Resolve by zone, falling back to _REGION only when no zone is set.
+GUARD_REGION="$(region_guard_resolve_vm_region "${ZONES[0]:-}" "${_REGION:-${CB_REGION:-}}")"
 GUARD_BUCKET="${_BUCKET:-${CB_BUCKET:-}}"
 if [[ -n "$GUARD_BUCKET" ]]; then
   echo ""
@@ -173,6 +166,16 @@ for IDX in $(seq 1 "$VM_COUNT"); do
   # Build VM name from CODE_IMAGE_NAME + suffix + timestamp
   VM_PREFIX=$(echo "$CODE_IMAGE_NAME" | tr '_' '-')
   export VM_NAME="${VM_PREFIX}-${VM_SUFFIX}-$(date +%Y%m%d-%H%M%S)"
+
+  # Fail fast on invalid instance names (length/RFC1035). A bad name fails
+  # identically in EVERY zone, so letting it reach the create loop only masks
+  # the real error as "zone unavailable" — a multi-area suffix overflowing the
+  # 63-char limit was once mis-diagnosed as GPU capacity exhaustion.
+  if ! vm_name_check "$VM_NAME"; then
+    echo "       Shorten AREA/VM_SUFFIX ('${VM_SUFFIX}') or CODE_IMAGE_NAME ('${CODE_IMAGE_NAME}')." >&2
+    echo "       The timestamp suffix adds 16 chars; the rest must fit in $((VM_NAME_MAX_LEN - 16))." >&2
+    exit 1
+  fi
 
   # Resolve {AREA} placeholder in title
   export PIPELINE_TITLE="${ORIG_PIPELINE_TITLE//\{AREA\}/$VM_SUFFIX}"
@@ -228,6 +231,7 @@ for IDX in $(seq 1 "$VM_COUNT"); do
   # 5. Create VM with zone fallback
   VM_CREATED=false
   ACTUAL_ZONE=""
+  LAST_CREATE_ERROR=""
   for RAW_ZONE in "${ZONES[@]}"; do
     ZONE="$(echo "$RAW_ZONE" | xargs)"
     [[ -z "$ZONE" ]] && continue
@@ -283,17 +287,32 @@ for IDX in $(seq 1 "$VM_COUNT"); do
       )
     fi
 
-    if "${CREATE_CMD[@]}" 2>&1; then
+    if CREATE_OUTPUT="$("${CREATE_CMD[@]}" 2>&1)"; then
+      [[ -n "$CREATE_OUTPUT" ]] && echo "$CREATE_OUTPUT"
       VM_CREATED=true
       ACTUAL_ZONE="$ZONE"
       break
+    fi
+
+    # Surface the REAL gcloud error — never swallow it behind retry noise.
+    [[ -n "$CREATE_OUTPUT" ]] && echo "$CREATE_OUTPUT" >&2
+    LAST_CREATE_ERROR="$CREATE_OUTPUT"
+
+    # Only capacity/transient errors can differ between zones. Anything else
+    # (invalid request, naming, permissions, quota, bad reservation) fails
+    # identically everywhere — abort NOW with the real error instead of
+    # burying it under "trying next zone".
+    if echo "$CREATE_OUTPUT" | grep -qiE "ZONE_RESOURCE_POOL_EXHAUSTED|does not have enough resources|resource pool exhausted|currently unavailable|temporarily unavailable|backendError|internal error|HTTPError 50[0-9]|code.{0,3}50[0-9]"; then
+      echo "Zone $ZONE has no capacity (transient), trying next zone..."
     else
-      echo "Zone $ZONE unavailable, trying next..."
+      echo "ERROR: VM $VM_NAME creation failed in $ZONE with a NON-capacity error — zone fallback cannot fix this. Real error above." >&2
+      exit 1
     fi
   done
 
   if [[ "$VM_CREATED" != "true" ]]; then
-    echo "ERROR: Could not create VM $VM_NAME in any configured zone" >&2
+    echo "ERROR: Could not create VM $VM_NAME in any configured zone. Last error:" >&2
+    echo "${LAST_CREATE_ERROR:-<no output captured>}" >&2
     exit 1
   fi
 

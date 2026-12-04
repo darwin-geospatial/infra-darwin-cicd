@@ -85,6 +85,20 @@ allow_match "eu"          "us-central1"  1 "[opt-in] EU does NOT match us VM"
 ( ALLOW_CROSS_REGION_EGRESS=""    region_guard_bypassed ); eq 1 $? "bypass empty"
 ( unset ALLOW_CROSS_REGION_EGRESS; region_guard_bypassed ); eq 1 $? "bypass unset"
 
+
+# --- region_guard_resolve_vm_region: VM region comes from the ZONE, not _REGION ---
+# Regression for the orchestration-guard bug where GUARD_REGION was keyed on
+# _REGION (the Artifact Registry region) instead of the VM's actual zone.
+eq "europe-west4" "$(region_guard_resolve_vm_region europe-west4-a europe-west1)" "resolve: zone wins over _REGION fallback"
+eq "europe-west1" "$(region_guard_resolve_vm_region europe-west1-d europe-west4)" "resolve: zone wins (west1 zone, west4 fallback)"
+eq "europe-west4" "$(region_guard_resolve_vm_region '' europe-west4)"             "resolve: empty zone -> fallback region"
+eq "europe-west1" "$(region_guard_resolve_vm_region europe-west1 '')"             "resolve: bare region as zone returned as-is"
+eq "europe-west4" "$(region_guard_resolve_vm_region EUROPE-WEST4-C europe-west1)" "resolve: uppercase zone normalized"
+
+# End-to-end: the L4-GPU scenarios, now judged by the resolved (zone) region.
+VMR="$(region_guard_resolve_vm_region europe-west4-a europe-west1)"   # zone=west4, _REGION=west1 -> west4
+ok_match "europe-west1" "$VMR" 1 "regression: west4 VM reading west1 bucket -> mismatch (was false-negative)"
+ok_match "europe-west4" "$VMR" 0 "regression: west4 VM reading west4 bucket -> match (was false-positive)"
 echo ""
 echo "region_guard: ${PASS} passed, ${FAIL} failed"
 [ "$FAIL" -eq 0 ]

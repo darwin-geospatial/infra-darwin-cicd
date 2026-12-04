@@ -52,6 +52,22 @@ region_guard_region_from_zone() {
   fi
 }
 
+# Resolve the region whose co-location with touched buckets must be enforced:
+# the region the VM is ACTUALLY created in = the zone it launches in (the first
+# candidate zone), NOT _REGION. _REGION only sets the Artifact Registry image
+# region and may legitimately differ (e.g. an L4-GPU VM in europe-west4 pulling
+# images from a europe-west1 AR repo). Falls back to an explicit region override
+# only when no zone is available.
+#   region_guard_resolve_vm_region "<zone-or-region>" "[fallback-region]" -> "<region>"
+region_guard_resolve_vm_region() {
+  local region
+  region="$(region_guard_region_from_zone "$(echo "${1:-}" | xargs)")"
+  if [ -z "$region" ]; then
+    region="$(echo "${2:-}" | tr '[:upper:]' '[:lower:]' | xargs)"
+  fi
+  echo "$region"
+}
+
 # Continent token of a region: "europe-west1" -> "europe", "us-central1" -> "us".
 region_guard_continent() {
   local region
