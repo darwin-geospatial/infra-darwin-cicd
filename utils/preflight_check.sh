@@ -21,7 +21,7 @@
 #
 #   preflight_check_file "gs://bucket/file.tif" "description"
 #     - Add a GCS file to the check. preflight_finalize checks them all with one gsutil call: one call per file took
-#       5.3 min for 197 files at every training start (2026-12-22). Always returns 0.
+#       5.3 min for 196 files at every training start (2026-12-22). Always returns 0.
 #
 #   preflight_check_list "gs://a.tif,gs://b.tif" "description"
 #     - Check comma-separated list of GCS files

@@ -2,7 +2,7 @@
 set -uo pipefail
 # -------------------------------------------------------------------
 # preflight_check.sh must check every added file with one gsutil call, report exactly the missing ones and abort on them.
-# One call per file cost 5.3 min for 197 files at every training start (2026-12-22). gsutil is a stub, no network.
+# One call per file cost 5.3 min for 196 files at every training start (2026-12-22). gsutil is a stub, no network.
 #
 # Usage: bash tests/test_preflight_check.sh [CICD_ROOT]
 # -------------------------------------------------------------------
