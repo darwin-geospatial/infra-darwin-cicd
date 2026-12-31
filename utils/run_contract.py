@@ -599,11 +599,26 @@ def _gsutil_list_folder(folder: str) -> Tuple[set[str] | None, str]:
     return (found, "ok")
 
 
+def _gsutil_stat_many(uris: List[str]) -> Tuple[set[str] | None, str]:
+    """Which of these exact objects exist, with one `gsutil stat` for all of them (it goes on past a missing one).
+
+    Returns (found_uris, "ok") or (None, "gsutil_timeout"). A uri that is not in found_uris is only not proven to
+    exist: the caller checks it on its own.
+    """
+    try:
+        proc = subprocess.run(["gsutil", "stat", *uris], capture_output=True, text=True, timeout=GSUTIL_TIMEOUT_SEC)
+    except subprocess.TimeoutExpired:
+        return (None, "gsutil_timeout")
+    lines = {line.rstrip() for line in (proc.stdout or "").splitlines()}
+    return ({uri for uri in uris if uri + ":" in lines}, "ok")
+
+
 def _prefetch_gcs_uri_existence(assets: Iterable[Mapping[str, Any]]) -> None:
-    """Verify every exact gs:// `uri` asset with one listing per folder instead of one stat each.
+    """Verify every exact gs:// `uri` asset with one listing per folder plus one stat for all the single-asset folders.
 
     Only assets that _asset_exists would check via `uri` are considered (no local_path).
-    Folders holding a single asset keep the plain stat (same call count, no big listing).
+    Folders holding a single asset (one label folder per region: 198 of them in a training run, 5.4 min at one gsutil
+    call each, 2026-12-29) share one `gsutil stat`; one it does not find is checked again on its own.
     If a listing fails for any reason other than an empty prefix, that folder's assets are
     left uncached so _gsutil_exists falls back to the original per-asset stat: the verification
     result is identical to the old per-asset behaviour.
@@ -626,6 +641,15 @@ def _prefetch_gcs_uri_existence(assets: Iterable[Mapping[str, Any]]) -> None:
 
     if not by_folder or not _command_exists("gsutil"):
         return
+
+    singles = sorted(uri for uris in by_folder.values() if len(uris) == 1 for uri in uris)
+    if len(singles) > 1:
+        found, status = _gsutil_stat_many(singles)
+        for uri in singles:
+            if found is None:
+                _GCS_EXISTS_CACHE[uri] = (None, status)
+            elif uri in found:
+                _GCS_EXISTS_CACHE[uri] = (True, "gcs_uri")
 
     for folder, uris in sorted(by_folder.items()):
         if len(uris) < 2:
@@ -1325,8 +1349,9 @@ def _cmd_finalize(args: argparse.Namespace) -> int:
     folder_uploads: List[Dict[str, Any]] = []
 
     if scope == "folder" and output_location.startswith("gs://"):
-        # Per-folder: group assets by GCS folder, build filtered contract per folder, upload each.
-        folder_groups = _group_assets_by_folder(assets)
+        # Per output folder: build a filtered contract and upload it. Never into an input's folder: that belongs to the
+        # run that produced it (a label database, a terrain layer), and its own contract would be overwritten.
+        folder_groups = _group_assets_by_folder([a for a in assets if a.get("role") != "input"])
         if folder_groups:
             tmp_dir = Path(tempfile.mkdtemp(prefix="run_contract_folders_"))
             for folder_uri, folder_assets in sorted(folder_groups.items()):

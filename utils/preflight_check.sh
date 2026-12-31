@@ -20,7 +20,8 @@
 #     - Initialize preflight check with a descriptive title
 #
 #   preflight_check_file "gs://bucket/file.tif" "description"
-#     - Check if a single GCS file exists
+#     - Add a GCS file to the check. preflight_finalize checks them all with one gsutil call: one call per file took
+#       5.3 min for 196 files at every training start (2026-12-22). Always returns 0.
 #
 #   preflight_check_list "gs://a.tif,gs://b.tif" "description"
 #     - Check comma-separated list of GCS files
@@ -45,6 +46,8 @@
 
 # Initialize tracking arrays
 PREFLIGHT_MISSING_FILES=()
+PREFLIGHT_FILES=()   # files to check, with their descriptions at the same index
+PREFLIGHT_DESCS=()
 PREFLIGHT_CHECKED_COUNT=0
 PREFLIGHT_START_TIME=""
 # Unique GCS buckets touched during preflight (for the region egress guard)
@@ -57,6 +60,8 @@ preflight_start() {
   local TITLE="${1:-Input Files}"
   PREFLIGHT_START_TIME=$(date +%s)
   PREFLIGHT_MISSING_FILES=()
+  PREFLIGHT_FILES=()
+  PREFLIGHT_DESCS=()
   PREFLIGHT_CHECKED_COUNT=0
   PREFLIGHT_BUCKETS_SEEN=()
 
@@ -67,7 +72,7 @@ preflight_start() {
 }
 
 # ========================================
-# Check a single GCS file exists
+# Add a GCS file to the check (done in preflight_finalize)
 # ========================================
 preflight_check_file() {
   local FILE="$1"
@@ -86,12 +91,28 @@ preflight_check_file() {
     [ -n "$_PF_BUCKET" ] && PREFLIGHT_BUCKETS_SEEN+=("$_PF_BUCKET")
   fi
 
-  if ! gsutil -q stat "$FILE" 2>/dev/null; then
-    PREFLIGHT_MISSING_FILES+=("$FILE")
-    echo "  MISSING (${DESC}): $FILE"
-    return 1
-  fi
+  PREFLIGHT_FILES+=("$FILE")
+  PREFLIGHT_DESCS+=("$DESC")
   return 0
+}
+
+# ========================================
+# Check every added file: one `gsutil stat` for all, then one by one only those it did not find
+# ========================================
+_preflight_check_added() {
+  [ ${#PREFLIGHT_FILES[@]} -gt 0 ] || return 0
+  local FOUND="" I FILE
+  if [ ${#PREFLIGHT_FILES[@]} -gt 1 ]; then   # exits 1 when any is missing, and still lists the others
+    FOUND="$(gsutil stat "${PREFLIGHT_FILES[@]}" 2>/dev/null | grep '^gs://' || true)"
+  fi
+  for I in "${!PREFLIGHT_FILES[@]}"; do
+    FILE="${PREFLIGHT_FILES[$I]}"
+    case $'\n'"${FOUND}"$'\n' in *$'\n'"${FILE}:"$'\n'*) continue ;; esac
+    if ! gsutil -q stat "$FILE" 2>/dev/null; then
+      PREFLIGHT_MISSING_FILES+=("$FILE")
+      echo "  MISSING (${PREFLIGHT_DESCS[$I]}): $FILE"
+    fi
+  done
 }
 
 # ========================================
@@ -189,6 +210,8 @@ preflight_finalize() {
      && [ ${#PREFLIGHT_BUCKETS_SEEN[@]} -gt 0 ]; then
     vm_assert_region_bucket_match "${PREFLIGHT_BUCKETS_SEEN[@]}"
   fi
+
+  _preflight_check_added
 
   local PREFLIGHT_END_TIME=$(date +%s)
   local PREFLIGHT_DURATION=$((PREFLIGHT_END_TIME - PREFLIGHT_START_TIME))

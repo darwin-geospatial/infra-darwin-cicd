@@ -477,7 +477,7 @@ update_run_contract() {
   local CONTRACT_FILE="$1"
   local OUTPUT_GCS="$2"
   local STATUS="$3"
-  local VERIFICATION_JSON="${4:-{}}"
+  local VERIFICATION_JSON="${4:-"{}"}"  # quoted: with a bare {} default a set $4 gets a stray '}'
 
   echo ""
   echo "Updating run contract..."
