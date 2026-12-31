@@ -11,7 +11,9 @@ folder. This test mocks subprocess.run with an in-memory fake GCS and asserts:
      results and verification block as the old per-asset behaviour;
   2. the number of subprocess calls is O(folders), not O(assets);
   3. a folder whose listing fails falls back to per-asset stat (same result);
-  4. a listing that times out reports the assets as unknown instead of hanging.
+  4. a listing that times out reports the assets as unknown instead of hanging;
+  5. a training-shaped contract (one label folder per region) costs a handful of calls, not one per region, and
+     finalize uploads contracts to the output folders only, never into an input's folder.
 
 No network, no real gsutil.
 
@@ -61,6 +63,7 @@ class FakeGCS:
         self.failing_folders = set(failing_folders)
         self.timeout_folders = set(timeout_folders)
         self.calls = []
+        self.stat_many_times_out = False
 
     def count(self, kind: str) -> int:
         return sum(1 for c in self.calls if c[0] == kind)
@@ -73,6 +76,18 @@ class FakeGCS:
         if cmd[:3] == ["gsutil", "-q", "stat"]:
             self.calls.append(("stat", cmd[3]))
             return SimpleNamespace(returncode=0 if cmd[3] in self.objects else 1, stdout="", stderr="")
+        if cmd[:2] == ["gsutil", "stat"]:   # many uris: found ones on stdout, exit 1 when any is missing
+            self.calls.append(("stat_many", len(cmd) - 2))
+            if self.stat_many_times_out:
+                raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout"))
+            found = [u for u in cmd[2:] if u in self.objects]
+            return SimpleNamespace(returncode=0 if len(found) == len(cmd) - 2 else 1,
+                                   stdout="".join(f"{u}:\n    Creation time:  Tue, 29 Dec 2026\n" for u in found), stderr="")
+        if cmd[:2] == ["gsutil", "cat"]:
+            return SimpleNamespace(returncode=0, stdout=b"{}", stderr=b"")
+        if cmd[:2] == ["gsutil", "cp"]:
+            self.calls.append(("cp", cmd[3]))
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
         if cmd[:2] == ["gsutil", "ls"] and len(cmd) == 3:
             folder = cmd[2]
             self.calls.append(("ls", folder))
@@ -157,11 +172,11 @@ def build_fixture(tmp: Path):
     return assets, objects, failing
 
 
-def init_contract(mod, tmp: Path, name: str, assets) -> Path:
+def init_contract(mod, tmp: Path, name: str, assets, inputs=None) -> Path:
     contract_file = tmp / name / "_run_contract.json"
     contract_file.parent.mkdir(parents=True)
     init_json = tmp / name / "init.json"
-    init_json.write_text(json.dumps({"expected_assets": assets, "config": {}}))
+    init_json.write_text(json.dumps({"expected_assets": assets, "expected_inputs": inputs or [], "config": {}}))
     with contextlib.redirect_stdout(io.StringIO()):
         rc = mod.main(["init", "--contract-file", str(contract_file), "--job-id", "batchtest",
                        "--run-id", "run-001", "--init-json-file", str(init_json)])
@@ -274,6 +289,37 @@ def _run_tests(mod, tmp: Path) -> int:
           all(a["exists"] is None and a["exists_reason"] == "gsutil_timeout" for a in to_assets))
     check("timed-out folder not re-checked asset by asset",
           not any(c[0] == "stat" and c[1].startswith(to_folder + "/") for c in to_fake.calls))
+
+    # 5. one asset per folder, as a training's labels: one call for all of them, and no upload into input folders
+    out, labels = "gs://models/run-7", "gs://labels/v8"
+    train = [{"asset_id": "model", "kind": "model", "role": "output", "uri": f"{out}/model.pth"},
+             {"asset_id": "model_metadata", "kind": "metadata", "role": "output", "uri": f"{out}/model_metadata.json"}]
+    inputs = [{"asset_id": f"labels_{i}", "kind": "tensor", "uri": f"{labels}/region_{i}/labels.tif"} for i in range(197)]
+    present = {a["uri"] for a in train + inputs} - {f"{labels}/region_5/labels.tif"}
+
+    def finalize_training(name: str, times_out: bool = False):
+        contract = init_contract(mod, tmp, name, copy.deepcopy(train), copy.deepcopy(inputs))
+        fake = FakeGCS(present)
+        fake.stat_many_times_out = times_out
+        mod._command_exists.cache_clear()
+        orig_run, mod.subprocess.run = mod.subprocess.run, fake
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                assert mod.main(["finalize", "--contract-file", str(contract), "--status", "COMPLETE",
+                                 "--output-location", out]) == 0
+        finally:
+            mod.subprocess.run = orig_run
+        return {a["asset_id"]: a["status"] for a in json.loads(contract.read_text())["assets"]}, fake
+
+    status, fake = finalize_training("training")
+    check("training: only the absent label is missing", [k for k, v in status.items() if v != "ok"] == ["labels_5"]
+          and status["labels_5"] == "missing", str(status)[:200])
+    check(f"training: {len(fake.calls)} calls for {len(train + inputs)} assets", len(fake.calls) <= 6, str(fake.calls[:9]))
+    check("training: contracts go to the output folder only",
+          [c[1] for c in fake.calls if c[0] == "cp"] == [f"{out}/_run_contract.json"], str(fake.calls[:9]))
+    status, fake = finalize_training("training_timeout", times_out=True)
+    check("training: a stat that times out reports unknown, with no stat per asset",
+          status["labels_1"] == "unknown" and fake.count("stat") == 0)
 
     print("All run_contract batch-verification self-tests passed.")
     return 0

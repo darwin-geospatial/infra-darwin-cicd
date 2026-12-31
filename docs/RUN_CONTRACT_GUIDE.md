@@ -257,7 +257,7 @@ pathlib.Path(sys.argv[3]).write_text(json.dumps({
 
 | Scope | Behavior |
 |-------|----------|
-| `folder` (default) | Groups assets by GCS folder, uploads a filtered `_run_contract.json` to each folder |
+| `folder` (default) | Groups the output assets by GCS folder, uploads a filtered `_run_contract.json` to each folder. Never to an input's folder: that belongs to the run that produced it |
 | `run` | Uploads one `_run_contract.json` to the output root |
 
 `--strict` exits with code `2` when required outputs are missing/corrupt/unverified.
